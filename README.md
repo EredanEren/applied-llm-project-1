@@ -1,73 +1,117 @@
-# Harbor University registration assistant: starter repository
+# Harbor University registration assistant
 
-This is the starting point for project 1. The task, the requirements and the grading are in the project brief, [PROJECT.md](PROJECT.md); this README covers setup and what's in the repository.
+**Demo video:** VIDEO_LINK_HERE
 
-Harbor University is fictional. All rules, students and courses in `data/` were made up for this project.
+A local registration assistant for the fictional Harbor University. It answers students'
+registration questions from the regulation PDFs (rules) and the student and course records
+(facts), and gives its reasons and sources. Everything runs on Ollama (`llama3.2:3b` for chat,
+`nomic-embed-text` for embeddings), and the assistant only reads data.
 
 ## Setup
 
-You need [uv](https://docs.astral.sh/uv/getting-started/installation/) and [Ollama](https://ollama.com). uv installs the right Python version (3.12) and the pinned packages for you, so you don't need to install Python yourself.
-
-1. Install the Python packages. The versions are pinned, so everyone has the same environment.
-
-   ```bash
-   uv sync
-   ```
-
-   This creates a `.venv` folder in the repository. You don't need to activate it.
-
-2. Install Ollama, start it, and pull the two models:
-
-   ```bash
-   ollama pull llama3.2:3b
-   ollama pull nomic-embed-text
-   ```
-
-3. Check that everything is ready:
-
-   ```bash
-   uv run python check_setup.py
-   ```
-
-Run every script as `uv run python <script>.py`. It always uses this repository's `.venv`, even if another environment (such as Anaconda's `base`) is active. To add a package, use `uv add <package>`, so that it ends up in `uv.lock` and the graders get it too.
-
-Your assistant starts the MCP server itself, over stdio, so chat mode and batch mode each run with one command.
-
-## What's in the repository
-
-| Path | What it is |
-|---|---|
-| `PROJECT.md`, `PROJECT.pdf` | The project brief: task, requirements, tips, deliverables and grading. The PDF has the same text with drawn diagrams. |
-| `slides/project-01-intro.pdf` | The slides that introduce the project. The brief is the authority if the two ever differ. |
-| `config.py` | Model names and paths. Keep all model names here, so switching models is a one-line change. |
-| `assistant.py`, `index.py`, `mcp_server.py`, `chat.py`, `batch.py` | Empty stubs. Each docstring says what the file must do; the design is up to you. `assistant.py` holds the assistant and its tool loop, shared by chat and batch mode. You may add more modules. |
-| `score.py` | Scores `answers.jsonl` against `data/expected.csv` (see below). |
-| `check_setup.py` | Checks your environment. |
-| `prices.json` | Commercial model prices for the cost estimate in batch mode. |
-| `data/` | The regulation PDFs, records and practice questions. `data/README.md` describes every file. |
-
-## Scoring your answers
-
-After a batch run:
-
-```bash
-uv run python score.py answers.jsonl data/expected.csv --csv scores.csv
+```
+ollama pull llama3.2:3b
+ollama pull nomic-embed-text
+uv sync
+uv run python check_setup.py
 ```
 
-For every question, `score.py` reports how many key facts appear in the answer, whether the expected sources were cited and whether the expected tools were used. An answer counts as correct when all its key facts are found.
+## Run
 
-The matching is automatic and simple, so it is sometimes wrong in both directions. Check the misses by hand before you report a number. The hidden questions are graded with the same matching code, plus a manual review of misses.
+**1. Index the documents** (once; running it again rebuilds the index):
+```
+uv run python index.py
+```
+Reads the PDFs in `data/regulations/`, splits each page into passages (800 characters,
+150 overlap), embeds them and saves `vectorstore.json`. Every passage keeps its document
+name and the page number from the "Page n of N" footer.
 
-`score.py` needs this shape in `answers.jsonl`: one JSON object per line with at least `question_id`, `answer`, `sources` (a list of `{"document": ..., "page": ...}`) and `tools_used` (a list of tool names). See the docstring in `batch.py`.
+**2. Chat mode** (one student; remembers earlier turns and streams the replies):
+```
+uv run python chat.py
+```
+A progress line is printed before each tool call. Type `quit` to end the session and see
+its input and output tokens.
 
-## Page numbers
+**3. Batch mode:**
+```
+uv run python batch.py data/questions.csv
+uv run python score.py
+```
+Writes `answers.jsonl` and prints the total tool calls, tokens and the cost estimate at the
+commercial prices in `prices.json`. It also writes `answers_trace.jsonl` (git-ignored) with
+every message of every question, which I used for the failure analysis.
 
-Page numbers in this project (pages counted from 1) match the "Page n of N" footer printed on each PDF page. Some PDF libraries count pages from 0; add 1 when you store page numbers.
+## Design
 
-## Rules worth repeating
+| File | Role |
+|---|---|
+| `config.py` | Model names, paths, model settings, retrieval settings, today's date and term |
+| `embeddings.py` | `nomic-embed-text` with its `search_document:` / `search_query:` prefixes, shared by indexing and search |
+| `index.py` | PDFs -> passages -> `InMemoryVectorStore`, saved with `dump()` |
+| `mcp_server.py` | FastMCP server with the three read-only tools; loads the vector store once at start |
+| `assistant.py` | System prompt, one MCP session over stdio, the tool loop and the verification step |
+| `chat.py`, `batch.py` | Input and output only; both use the same `Assistant` |
 
-- Use the LangChain 1.x API. Legacy classes such as `LLMChain` or `RetrievalQA` are not accepted.
-- Build messages as lists of dicts and f-strings, not prompt templates.
-- Write the tool loop yourself: no `create_agent` or other ready-made agents.
-- Everything must run locally with Ollama.
-- The assistant only reads data. No tool may change a record.
+**Tools** (all in `mcp_server.py`, all read-only):
+- `search_regulations(query)`: the 4 best passages, each headed `[Source: <document>, page <n>]`.
+  The score is the embedding similarity plus a bonus for query words and course codes found in
+  the passage (hybrid search), because the embedding model alone ranked the right catalogue
+  entry for a course code (e.g. CS301) too low.
+- `get_student_record(student_id)`: program, completed courses with grades, this term's
+  sections (marked as in progress), credits, GPA and holds.
+- `get_course_sections(course_code)`: each section's days and times, room, instructor,
+  capacity, free seats and waitlist.
+
+**Tool loop** (`Assistant.ask`): the messages are the system prompt, the earlier turns and the
+question. The model is called with the tools bound and its reply is added to the messages. A
+reply without tool calls is the answer. If the model still asks for tools on call `MAX_ROUNDS`,
+the loop stops and says so. Otherwise every tool call of the reply is run through the MCP client
+(`await tool.ainvoke(call)`), the `ToolMessage` results are added, and the model is called again.
+Token usage is summed over all calls of a question. If the model writes a tool call as JSON text
+instead of calling the tool, the loop turns it into a real call.
+
+**Verification step:** when a question used the student's record together with another tool
+(a combined question), the model's first answer is treated as a draft. The loop sends the
+verification prompt below once; the model checks each condition against the tool results (it may
+call more tools) and then writes the final answer. The saved answer puts the final answer first
+and the checks after it. In chat mode the draft is not shown. In my tests, checking every question
+made simple answers worse, so it only runs for combined questions.
+
+The three retrieval and verification features can be switched off in `config.py`
+(`NOMIC_PREFIXES`, `HYBRID_SEARCH`, `VERIFY_ANSWERS`).
+
+## System prompt
+
+```
+You are the registration assistant of Harbor University. You answer students' registration questions like a careful academic advisor.
+
+Today is Monday, 11 January 2027. "This term" means Spring 2027, which has not started yet. Final grades for Fall 2026 are recorded; courses a student is registered in this term are in progress, not completed.
+
+Tools:
+- search_regulations: for any rule: deadlines, refunds, credit limits, full-time status, grade requirements, repeating a course, waitlists, holds. Course prerequisites and restrictions (for example majors only or class standing) are in the course catalogue: search for "<course code> prerequisites and restrictions". You may search several times with different words.
+- get_student_record: the student's own situation (credits, GPA, grades, schedule, holds, program). It needs the student id, like S-1234.
+- get_course_sections: meeting times, free seats, full sections and waitlists of a course.
+
+Before answering:
+1. Decide which facts the answer needs and get every one of them with a tool. Never answer from memory: every rule, date and number in your answer must come from a tool result.
+2. A question about whether a student can take, add, repeat or register for a course needs all three tools: get_student_record, get_course_sections, and search_regulations for the course's prerequisites and restrictions and for any rule involved (credit limit, repeat rule, holds). For example, for "I'm S-1234, can I take XY100?" call get_student_record("S-1234"), get_course_sections("XY100") and search_regulations("XY100 prerequisites and restrictions"), and only then answer.
+3. A question about a student's status that depends on a rule (for example full-time status or how many more credits they may take) needs both get_student_record and search_regulations.
+4. If the question is about the student's own record and no student id has been given in this conversation, ask for the id instead of calling a tool.
+
+Your answer:
+5. If the question asks yes or no ("Can I", "Am I", "Is it"), start with "Yes" or "No". Otherwise answer directly, without Yes or No.
+6. Include every condition, exception, date and number from the tool results that matters to the question, for example a higher limit with approval or the deadline that applies.
+7. Cite each rule with its document and page, like (academic-regulations.pdf, page 9), using only a document and page from a [Source: ...] header you received. Do not copy the tool results into the answer.
+8. If no tool result states the answer, say: "The documents and records do not contain this information." Do not work it out from other dates or rules.
+```
+
+## Verification prompt
+
+```
+Before you give the answer, check your draft against the tool results above. If a check needs a fact you have not looked up yet, call the tool now. Otherwise write two parts:
+
+Checks: one short line for each fact or condition the answer depends on, saying what the tool results show. For a course question, check each that applies: the prerequisites and the grade the student earned in each (courses registered this term are in progress, not completed), restrictions such as major or class standing, holds, the credit limit that applies to this student, free seats and waitlist, and time conflicts with the student's registered sections. Write "not in the tool results" when they don't show it.
+
+Final answer: the answer for the student. If the question asks yes or no, start with "Yes" or "No"; if any check fails, the answer is "No". Give the reasons with every condition, date and number that matters, and cite each rule like (academic-regulations.pdf, page 9). If the tool results do not state the answer, write: "The documents and records do not contain this information." Never guess.
+```
