@@ -1,20 +1,43 @@
-"""Index the regulation PDFs into the vector store. Run once, before any question.
+"""Builds the vector store from the regulation PDFs. Run it once before chat or batch.
+
+Each page is split into passages that keep their document name and footer page
+number, then embedded and saved to vectorstore.json. Running it again rebuilds the index.
 
     uv run python index.py
-
-What this script must do:
-- Read every PDF in data/regulations/.
-- Split the text into passages and embed them with the embedding model in config.py.
-- Store the passages in an InMemoryVectorStore and save it to the file in
-  config.py with dump(), keeping for each passage the document file name and
-  the page number as printed in the page footer (pages counted from 1).
-  You may read the PDFs with PyPDFLoader (its "page" metadata counts from 0,
-  so add 1) or with pypdf directly.
-
-Questions never re-read the PDFs: chat.py and batch.py only search this index.
-Running this script again should rebuild the index from scratch.
 """
 
-import config  # noqa: F401  (model names and paths)
+from langchain_community.document_loaders import PyPDFLoader
+from langchain_core.vectorstores import InMemoryVectorStore
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-raise NotImplementedError("index.py: build the vector store")
+import config
+from embeddings import get_embeddings
+
+def load_pages():
+    """One Document per PDF page, with metadata {document, page}."""
+    pages = []
+    for pdf in sorted(config.REGULATIONS_DIR.glob("*.pdf")):
+        for doc in PyPDFLoader(str(pdf)).load():
+            # PyPDFLoader counts pages from 0; the footer counts from 1.
+            doc.metadata = {"document": pdf.name, "page": doc.metadata["page"] + 1}
+            pages.append(doc)
+        print(f"read {pdf.name}")
+    return pages
+
+
+def main():
+    pages = load_pages()
+    splitter = RecursiveCharacterTextSplitter(chunk_size=config.CHUNK_SIZE, chunk_overlap=config.CHUNK_OVERLAP)
+    # Splitting page by page keeps every passage on exactly one page.
+    passages = splitter.split_documents(pages)
+    print(f"{len(pages)} pages -> {len(passages)} passages, embedding with {config.EMBED_MODEL} ...")
+
+    store = InMemoryVectorStore.from_documents(passages, get_embeddings())
+
+    config.VECTOR_STORE_FILE.unlink(missing_ok=True)  # rebuild from scratch
+    store.dump(str(config.VECTOR_STORE_FILE))
+    print(f"saved {config.VECTOR_STORE_FILE.name}")
+
+
+if __name__ == "__main__":
+    main()

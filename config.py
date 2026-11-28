@@ -21,6 +21,23 @@ NUM_PREDICT = 1024  # most tokens in one reply; stops a small model that keeps g
 TEMPERATURE = 0     # 0 = always the most likely next word, so reruns give nearly the same answers.
 MAX_ROUNDS = 10     # most model calls for one question; then the tool loop stops and says so.
 
+# Retrieval settings (used by index.py and mcp_server.py)
+CHUNK_SIZE = 800     # characters per passage
+CHUNK_OVERLAP = 150  # characters shared by neighbouring passages
+SEARCH_K = 4         # passages returned by one search_regulations call
+NOMIC_PREFIXES = True  # embed with nomic's "search_document:" / "search_query:" prefixes (re-run index.py after changing)
+HYBRID_SEARCH = True   # add a keyword and course-code bonus to the embedding score
+KEYWORD_WEIGHT = 0.3   # weight of the share of query words found in a passage
+CODE_WEIGHT = 0.3      # weight of the course codes (CS301, ...) found in a passage
+
+# For combined questions (student record + another tool), make the model check its
+# draft against the tool results before the final answer
+VERIFY_ANSWERS = True
+
+# Today and this term, as seen by the assistant (the data is a snapshot)
+TODAY = "Monday, 11 January 2027"
+CURRENT_TERM = "Spring 2027"
+
 # Data
 DATA_DIR = ROOT / "data"
 REGULATIONS_DIR = DATA_DIR / "regulations"

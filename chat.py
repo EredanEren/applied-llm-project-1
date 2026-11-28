@@ -1,19 +1,63 @@
 """Chat mode: a conversation with one student.
 
-    python chat.py
+Prints a progress line before each tool call, streams the replies and remembers earlier
+turns. Type quit to end the session and see the token totals.
 
-What this script must do:
-- Use the assistant from assistant.py, the same one batch.py uses (no logic
-  duplicated between the two).
-- Before each tool call, print a short progress line (for example
-  "… searching the regulations: drop deadline").
-- Bonus: stream each reply as it is written (see PROJECT.md).
-- Remember earlier turns within the session.
-- If a question is about the student's own record and no student id has been
-  given, ask for it.
-- On quit, print the total input and output tokens for the session.
+    uv run python chat.py
 """
 
-import config  # noqa: F401  (model names and paths)
+import asyncio
 
-raise NotImplementedError("chat.py: implement chat mode")
+from assistant import Assistant
+
+
+async def main():
+    history = []  # earlier turns as {"role", "content"} dicts: the session memory
+    total_in = total_out = 0
+    print("Harbor University registration assistant. Type 'quit' to end.\n")
+
+    async with Assistant() as assistant:
+        while True:
+            try:
+                question = (await asyncio.to_thread(input, "You: ")).strip()
+            except (EOFError, KeyboardInterrupt):
+                question = "quit"
+            if question.lower() in {"quit", "exit"}:
+                break
+            if not question:
+                continue
+
+            started = False
+
+            def on_text(text):  # streaming: print text as it arrives
+                nonlocal started
+                if not started:
+                    print("Assistant: ", end="", flush=True)
+                    started = True
+                print(text, end="", flush=True)
+
+            def on_tool(line):
+                nonlocal started
+                if started:  # the model wrote some text before asking for a tool
+                    print()
+                    started = False
+                print(line, flush=True)
+
+            result = await assistant.ask(question, history, on_tool=on_tool, on_text=on_text)
+            if result.streamed:
+                print("\n")
+            else:
+                if started:
+                    print()
+                print(f"Assistant: {result.answer}\n")
+
+            history.append({"role": "user", "content": question})
+            history.append({"role": "assistant", "content": result.answer})
+            total_in += result.input_tokens
+            total_out += result.output_tokens
+
+    print(f"\nSession tokens: {total_in} input, {total_out} output ({total_in + total_out} total)")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
