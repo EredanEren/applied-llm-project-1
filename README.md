@@ -70,16 +70,21 @@ the loop stops and says so. Otherwise every tool call of the reply is run throug
 (`await tool.ainvoke(call)`), the `ToolMessage` results are added, and the model is called again.
 Token usage is summed over all calls of a question. If the model writes a tool call as JSON text
 instead of calling the tool, the loop turns it into a real call.
+It also repairs a common argument mistake: the model often reuses `query` for the other tools
+(e.g. `get_student_record({"query": "S-1003"})`), so when a tool takes one argument and gets it
+under another name, the value is passed under the right name. A call repeated with the same
+arguments in one question is not run again.
 
-**Verification step:** when a question used the student's record together with another tool
-(a combined question), the model's first answer is treated as a draft. The loop sends the
+**Planned first calls:** when the question (or, in chat, an earlier turn) names a student id, the code makes the first round of tool calls itself instead of the model: the student's record always; for each course code in the question, its sections and a search for "<code> prerequisites and restrictions"; with no course code, a rule search with the question text. The model sees these as its own first tool request and can call more tools as usual. The choice depends only on the id and course-code patterns, never on a specific question. Before this, the model sometimes skipped a tool (P18 answered from a credit limit it never searched for).
+
+**Verification step:** when a question used the student's record together with the course sections
+(a combined course question), the model's first answer is treated as a draft. The loop sends the
 verification prompt below once; the model checks each condition against the tool results (it may
 call more tools) and then writes the final answer. The saved answer puts the final answer first
 and the checks after it. In chat mode the draft is not shown. In my tests, checking every question
 made simple answers worse, so it only runs for combined questions.
 
-The three retrieval and verification features can be switched off in `config.py`
-(`NOMIC_PREFIXES`, `HYBRID_SEARCH`, `VERIFY_ANSWERS`).
+The retrieval, planning and verification features can be switched off in `config.py` (`NOMIC_PREFIXES`, `HYBRID_SEARCH`, `PLAN_STUDENT_CALLS`, `VERIFY_ANSWERS`).
 
 ## System prompt
 

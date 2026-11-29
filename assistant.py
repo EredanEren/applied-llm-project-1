@@ -49,6 +49,8 @@ Final answer: the answer for the student. If the question asks yes or no, start 
 FINAL_RE = re.compile(r"\**\s*final answer\s*:?\s*\**\s*:?", re.IGNORECASE)
 
 SOURCE_RE = re.compile(r"\[Source: ([^,\]]+), page (\d+)\]")
+STUDENT_RE = re.compile(r"\bS-?\s?(\d{4})\b", re.IGNORECASE)
+COURSE_RE = re.compile(r"\b([A-Z]{2,5})\s?-?(\d{3})\b")
 
 
 @dataclass
@@ -89,9 +91,35 @@ def final_answer(text: str) -> str:
 
 
 def needs_check(tools_used: list[str]) -> bool:
-    """Only combined questions are checked: in our tests, checking simple rule or course
+    """Only course questions about a student are checked: in our tests, checking simple
     questions made the model call needless tools and lose facts it had right."""
-    return "get_student_record" in tools_used and len(tools_used) >= 2
+    return "get_student_record" in tools_used and "get_course_sections" in tools_used
+
+
+def plan_calls(question: str, history: list) -> list[dict]:
+    """The first tool calls for a question about a student, chosen by code instead of the model.
+
+    The small model often skipped a tool (P18 never searched the rule it answered from), so when
+    the question or an earlier turn names a student id, the record is always read; a course code
+    adds the course's sections and its prerequisites; no course code adds a rule search for the
+    question itself. Questions without a student id are left to the model."""
+    ids = STUDENT_RE.findall(question)
+    if not ids:  # a follow-up in chat: take the id from the latest earlier user turn that has one
+        for turn in reversed(history):
+            if turn.get("role") == "user":
+                ids = STUDENT_RE.findall(turn.get("content", ""))
+                if ids:
+                    break
+    if not ids:
+        return []
+    calls = [("get_student_record", {"student_id": f"S-{ids[0]}"})]
+    codes = list(dict.fromkeys(a + b for a, b in COURSE_RE.findall(question)))[:2]
+    for code in codes:
+        calls.append(("get_course_sections", {"course_code": code}))
+        calls.append(("search_regulations", {"query": f"{code} prerequisites and restrictions"}))
+    if not codes:
+        calls.append(("search_regulations", {"query": STUDENT_RE.sub("", question).strip(" .,")}))
+    return [tool_call(name=name, args=args, id=f"planned_{i}") for i, (name, args) in enumerate(calls)]
 
 
 def describe_call(call: dict) -> str:
@@ -198,6 +226,10 @@ class Assistant:
 
         verified = False
         done = set()  # (tool, arguments) already run for this question
+        planned = plan_calls(question, history or []) if config.PLAN_STUDENT_CALLS else []
+        if planned:  # shown to the model as its own first tool request, then the loop goes on as usual
+            messages.append(AIMessage(content="", tool_calls=planned))
+            await self._run_calls(planned, messages, result, done, on_tool)
         for round_no in range(1, config.MAX_ROUNDS + 1):
             # Combined questions (the student's record plus a rule or a course) get their draft
             # checked once before the answer; the draft itself is not streamed.
@@ -225,32 +257,36 @@ class Assistant:
                                  "so I can't give a reliable answer to this question.")
                 return result
 
-            for call in reply.tool_calls:  # run all calls of this reply before calling the model again
-                call = self._repair_args(call)
-                key = (call["name"], json.dumps(call["args"], sort_keys=True))
-                if key in done:  # the same call again: don't run it, point to the earlier result
-                    messages.append(ToolMessage(content="This exact call was already made; use its result above.",
-                                                tool_call_id=call["id"], name=call["name"]))
-                    continue
-                done.add(key)
-                if on_tool:
-                    on_tool(describe_call(call))
-                result.tool_calls += 1
-                if call["name"] not in result.tools_used:
-                    result.tools_used.append(call["name"])
-                tool = self.tools.get(call["name"])
-                try:
-                    if tool is None:
-                        raise ValueError(f"unknown tool {call['name']}")
-                    tool_msg = await tool.ainvoke(call)  # whole call -> ToolMessage linked by id
-                except Exception as e:  # bad arguments etc.: tell the model instead of crashing
-                    tool_msg = ToolMessage(content=f"Tool error: {e}", tool_call_id=call["id"], name=call["name"])
-                messages.append(tool_msg)
-                if call["name"] == "search_regulations":
-                    for doc, page in SOURCE_RE.findall(text_of(tool_msg.content)):
-                        if (doc, int(page)) not in result.sources:
-                            result.sources.append((doc, int(page)))
+            await self._run_calls(reply.tool_calls, messages, result, done, on_tool)
         return result  # not reached
+
+    async def _run_calls(self, calls, messages, result, done, on_tool):
+        """Run tool calls through the MCP client and add their results to the messages."""
+        for call in calls:
+            call = self._repair_args(call)
+            key = (call["name"], json.dumps(call["args"], sort_keys=True))
+            if key in done:  # the same call again: don't run it, point to the earlier result
+                messages.append(ToolMessage(content="This exact call was already made; use its result above.",
+                                            tool_call_id=call["id"], name=call["name"]))
+                continue
+            done.add(key)
+            if on_tool:
+                on_tool(describe_call(call))
+            result.tool_calls += 1
+            if call["name"] not in result.tools_used:
+                result.tools_used.append(call["name"])
+            tool = self.tools.get(call["name"])
+            try:
+                if tool is None:
+                    raise ValueError(f"unknown tool {call['name']}")
+                tool_msg = await tool.ainvoke(call)  # whole call -> ToolMessage linked by id
+            except Exception as e:  # bad arguments etc.: tell the model instead of crashing
+                tool_msg = ToolMessage(content=f"Tool error: {e}", tool_call_id=call["id"], name=call["name"])
+            messages.append(tool_msg)
+            if call["name"] == "search_regulations":
+                for doc, page in SOURCE_RE.findall(text_of(tool_msg.content)):
+                    if (doc, int(page)) not in result.sources:
+                        result.sources.append((doc, int(page)))
 
 
 def messages_to_dicts(messages) -> list[dict]:

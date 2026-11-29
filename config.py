@@ -33,6 +33,8 @@ CODE_WEIGHT = 0.3      # weight of the course codes (CS301, ...) found in a pass
 # For combined questions (student record + another tool), make the model check its
 # draft against the tool results before the final answer
 VERIFY_ANSWERS = True
+# For questions that name a student id, the code makes the first tool calls itself
+PLAN_STUDENT_CALLS = True
 
 # Today and this term, as seen by the assistant (the data is a snapshot)
 TODAY = "Monday, 11 January 2027"
