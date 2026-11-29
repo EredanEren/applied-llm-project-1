@@ -51,7 +51,7 @@ FINAL_RE = re.compile(r"\**\s*final answer\s*:?\s*\**\s*:?", re.IGNORECASE)
 SOURCE_RE = re.compile(r"\[Source: ([^,\]]+), page (\d+)\]")
 STUDENT_RE = re.compile(r"\bS-?\s?(\d{4})\b", re.IGNORECASE)
 COURSE_RE = re.compile(r"\b([A-Z]{2,5})\s?-?(\d{3})\b")
-
+INTRO_RE = re.compile(r"\b(?:I'm|I am)\s+S-?\s?\d{4}\b[.,]?\s*", re.IGNORECASE)
 
 @dataclass
 class Result:
@@ -100,11 +100,13 @@ def plan_calls(question: str, history: list) -> list[dict]:
     """The first tool calls for a question about a student, chosen by code instead of the model.
 
     The small model often skipped a tool (P18 never searched the rule it answered from), so when
-    the question or an earlier turn names a student id, the record is always read; a course code
-    adds the course's sections and its prerequisites; no course code adds a rule search for the
-    question itself. Questions without a student id are left to the model."""
+    the question names a student id, the record is always read; a course code adds the course's
+    sections and its prerequisites; no course code adds a rule search for the question itself.
+    A chat follow-up without an id takes the id from an earlier turn and only reads the record.
+    Questions without a student id are left to the model."""
     ids = STUDENT_RE.findall(question)
-    if not ids:  # a follow-up in chat: take the id from the latest earlier user turn that has one
+    follow_up = not ids
+    if follow_up:  # take the id from the latest earlier user turn that has one
         for turn in reversed(history):
             if turn.get("role") == "user":
                 ids = STUDENT_RE.findall(turn.get("content", ""))
@@ -117,10 +119,10 @@ def plan_calls(question: str, history: list) -> list[dict]:
     for code in codes:
         calls.append(("get_course_sections", {"course_code": code}))
         calls.append(("search_regulations", {"query": f"{code} prerequisites and restrictions"}))
-    if not codes:
-        calls.append(("search_regulations", {"query": STUDENT_RE.sub("", question).strip(" .,")}))
+    if not codes and not follow_up:
+        query = STUDENT_RE.sub("", INTRO_RE.sub("", question)).strip(" .,")
+        calls.append(("search_regulations", {"query": query or question}))
     return [tool_call(name=name, args=args, id=f"planned_{i}") for i, (name, args) in enumerate(calls)]
-
 
 def describe_call(call: dict) -> str:
     """A short progress line for one tool call (requirement 9)."""

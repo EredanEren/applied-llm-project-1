@@ -1,6 +1,6 @@
 # Harbor University registration assistant
 
-**Demo video:** VIDEO_LINK_HERE
+**Demo video:** https://youtu.be/cwJrpdzwC3o
 
 A local registration assistant for the fictional Harbor University. It answers students'
 registration questions from the regulation PDFs (rules) and the student and course records
@@ -75,7 +75,7 @@ It also repairs a common argument mistake: the model often reuses `query` for th
 under another name, the value is passed under the right name. A call repeated with the same
 arguments in one question is not run again.
 
-**Planned first calls:** when the question (or, in chat, an earlier turn) names a student id, the code makes the first round of tool calls itself instead of the model: the student's record always; for each course code in the question, its sections and a search for "<code> prerequisites and restrictions"; with no course code, a rule search with the question text. The model sees these as its own first tool request and can call more tools as usual. The choice depends only on the id and course-code patterns, never on a specific question. Before this, the model sometimes skipped a tool (P18 answered from a credit limit it never searched for).
+**Planned first calls:** when the question (or, in chat, an earlier turn) names a student id, the code makes the first round of tool calls itself instead of the model: the student's record always; for each course code in the question, its sections and a search for "<code> prerequisites and restrictions"; with no course code, a rule search with the question text (a chat follow-up without an id only gets the record). The model sees these as its own first tool request and can call more tools as usual. The choice depends only on the id and course-code patterns, never on a specific question. Before this, the model sometimes skipped a tool (P18 answered from a credit limit it never searched for).
 
 **Verification step:** when a question used the student's record together with the course sections
 (a combined course question), the model's first answer is treated as a draft. The loop sends the
