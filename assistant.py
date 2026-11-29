@@ -87,6 +87,7 @@ def final_answer(text: str) -> str:
     answer = parts[1].strip()
     return f"{answer}\n\nChecks:\n{checks}" if checks else answer
 
+
 def needs_check(tools_used: list[str]) -> bool:
     """Only combined questions are checked: in our tests, checking simple rule or course
     questions made the model call needless tools and lose facts it had right."""
@@ -170,6 +171,20 @@ class Assistant:
         call = tool_call(name=data["name"], args=args, id=f"recovered_{id(reply)}")
         return AIMessage(content="", tool_calls=[call], usage_metadata=reply.usage_metadata)
 
+    def _repair_args(self, call: dict) -> dict:
+        """llama3.2 often reuses the argument name of search_regulations ("query") for the other
+        tools, e.g. get_student_record({"query": "S-1003"}). When a tool takes one argument and the
+        call gives one argument under another name, pass the value under the right name."""
+        tool = self.tools.get(call["name"])
+        args = call.get("args") or {}
+        try:
+            params = list(tool.args) if tool is not None else []
+        except Exception:
+            return call
+        if len(params) == 1 and len(args) == 1 and params[0] not in args:
+            return {**call, "args": {params[0]: next(iter(args.values()))}}
+        return call
+
     # ------------------------------------------------------------ the tool loop
 
     async def ask(self, question: str, history: list | None = None, on_tool=None, on_text=None) -> Result:
@@ -182,6 +197,7 @@ class Assistant:
         result = Result(answer="", messages=messages)
 
         verified = False
+        done = set()  # (tool, arguments) already run for this question
         for round_no in range(1, config.MAX_ROUNDS + 1):
             # Combined questions (the student's record plus a rule or a course) get their draft
             # checked once before the answer; the draft itself is not streamed.
@@ -210,6 +226,13 @@ class Assistant:
                 return result
 
             for call in reply.tool_calls:  # run all calls of this reply before calling the model again
+                call = self._repair_args(call)
+                key = (call["name"], json.dumps(call["args"], sort_keys=True))
+                if key in done:  # the same call again: don't run it, point to the earlier result
+                    messages.append(ToolMessage(content="This exact call was already made; use its result above.",
+                                                tool_call_id=call["id"], name=call["name"]))
+                    continue
+                done.add(key)
                 if on_tool:
                     on_tool(describe_call(call))
                 result.tool_calls += 1
